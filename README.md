@@ -16,7 +16,7 @@ feature. See [DESIGN.md](DESIGN.md) for the full design.
 | 1 | Core graph, JSONL event log, snapshot, CLI (`add`/`show`/`grep`/`recent`) | ✅ |
 | 2 | SessionEnd extraction hook (`rem ingest` + `hooks/session-end.sh` + `prompts/extract.md`) | ✅ |
 | 3 | Decay-on-read + spreading-activation retrieval (`rem recall`) | ✅ |
-| 4 | MCP server (`memory_recall` / `memory_why` / `memory_record`), SessionStart injection | — |
+| 4 | MCP server (`memory_recall` / `memory_why` / `memory_record`), SessionStart injection | ✅ |
 | 5 | `rem consolidate` (LLM-driven sleep replay) | — |
 
 ## Install
@@ -58,19 +58,39 @@ content. Set `REM_NO_SEM=1` to skip `sem` and use keyword entry only.
 
 ## Claude Code integration
 
-Wire the extraction hook in `~/.claude/settings.json` so memories accumulate
-automatically while context is hot (requires `jq`, `claude`, and `rem` on
-PATH):
+Register the MCP server so Claude can recall, trace, and record memories
+mid-session:
+
+```sh
+claude mcp add --scope user rem -- rem serve
+```
+
+This exposes three verb-shaped tools (no raw graph primitives):
+`memory_recall(query, context?, k?)`, `memory_why(topic)`, and
+`memory_record(type, content, relates_to?, project?)`. Multiple concurrent
+sessions are safe: every server is just another appender to the event log
+and re-reads the tail before serving.
+
+Wire the hooks in `~/.claude/settings.json` so memory works without agent
+diligence — extraction on session end, injection on session start (requires
+`jq`, `claude`, and `rem` on PATH):
 
 ```json
 {
   "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "/path/to/rem/hooks/session-start.sh" }] }
+    ],
     "SessionEnd": [
       { "hooks": [{ "type": "command", "command": "/path/to/rem/hooks/session-end.sh" }] }
     ]
   }
 }
 ```
+
+SessionStart injection runs `rem recall --dry` deliberately: automatic
+injection must not self-reinforce, so only recalls the agent chooses to make
+count as usage.
 
 Extracted nodes are born `provisional` and retrieve at damped weight until
 promoted (`rem promote`, or consolidation once it exists). The extraction

@@ -1,16 +1,19 @@
 mod decay;
 mod event;
 mod graph;
+mod ids;
 mod recall;
+mod server;
 mod store;
 mod types;
+mod why;
 
 use std::collections::HashSet;
 use std::io::{self, BufRead};
 use std::process::exit;
 
 use event::Event;
-use graph::Graph;
+use ids::{unique_id, valid_id};
 use store::Store;
 use types::{new_edge, EdgeType, Node, NodeType, Provenance, Status};
 
@@ -28,6 +31,7 @@ usage:
   rem promote <id>
   rem ingest [--project P] [--session S]   # JSONL {\"type\",\"content\",\"relates_to\"?} on stdin
   rem compact
+  rem serve                                # MCP server over stdio
 
 node types: decision | constraint | entity | preference | failure
 edge types: motivated_by | supersedes | applies_to | contradicts | co_occurred
@@ -63,6 +67,10 @@ fn run(args: &[String]) -> io::Result<i32> {
         "promote" => cmd_promote(rest),
         "ingest" => cmd_ingest(rest),
         "compact" => cmd_compact(),
+        "serve" => {
+            server::serve()?;
+            Ok(0)
+        }
         "help" | "--help" | "-h" => {
             print!("{USAGE}");
             Ok(0)
@@ -395,43 +403,8 @@ fn cmd_why(args: &[String]) -> io::Result<i32> {
         eprintln!("rem: no node '{id}'");
         return Ok(1);
     }
-    let mut visited = HashSet::new();
-    print_why(&store.graph, id, 0, "", &mut visited);
+    print!("{}", why::why_tree(&store.graph, id));
     Ok(0)
-}
-
-fn print_why(graph: &Graph, id: &str, depth: usize, label: &str, visited: &mut HashSet<String>) {
-    let indent = "  ".repeat(depth);
-    let Some(node) = graph.nodes.get(id) else {
-        return;
-    };
-    if !visited.insert(id.to_string()) {
-        println!("{indent}{label}{id} (see above)");
-        return;
-    }
-    println!(
-        "{indent}{label}{id} [{} {}]: {}",
-        node.kind.as_str(),
-        node.status.as_str(),
-        node.content
-    );
-    if depth >= 8 {
-        return;
-    }
-    for edge in graph.edges_of(id) {
-        match edge.kind {
-            EdgeType::MotivatedBy if edge.from == id => {
-                print_why(graph, &edge.to, depth + 1, "motivated by: ", visited)
-            }
-            EdgeType::Supersedes if edge.from == id => {
-                print_why(graph, &edge.to, depth + 1, "supersedes: ", visited)
-            }
-            EdgeType::Supersedes if edge.to == id => {
-                print_why(graph, &edge.from, depth + 1, "superseded by: ", visited)
-            }
-            _ => {}
-        }
-    }
 }
 
 fn cmd_promote(args: &[String]) -> io::Result<i32> {
@@ -537,43 +510,6 @@ fn cmd_compact() -> io::Result<i32> {
         store.graph.edges.len()
     );
     Ok(0)
-}
-
-fn slugify(content: &str) -> String {
-    let words: Vec<&str> = content
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .take(6)
-        .collect();
-    let slug: String = words.join("-").to_lowercase().chars().take(48).collect();
-    if slug.is_empty() {
-        "node".to_string()
-    } else {
-        slug
-    }
-}
-
-fn unique_id(graph: &Graph, content: &str) -> String {
-    let base = slugify(content);
-    if !graph.nodes.contains_key(&base) {
-        return base;
-    }
-    for n in 2u32.. {
-        let candidate = format!("{base}-{n}");
-        if !graph.nodes.contains_key(&candidate) {
-            return candidate;
-        }
-    }
-    unreachable!()
-}
-
-fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && !id.starts_with('.')
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
 }
 
 fn trunc(s: &str, max: usize) -> String {

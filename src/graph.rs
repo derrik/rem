@@ -83,6 +83,13 @@ impl Graph {
                     }
                 }
             }
+            Event::NodeDiscarded { id, .. } => {
+                if let Some(node) = self.nodes.get_mut(id) {
+                    if node.status == Status::Provisional {
+                        node.status = Status::Superseded;
+                    }
+                }
+            }
         }
     }
 }

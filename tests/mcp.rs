@@ -36,7 +36,11 @@ impl Server {
             .unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut server = Server { child, stdin, stdout };
+        let mut server = Server {
+            child,
+            stdin,
+            stdout,
+        };
         // MCP handshake.
         let resp = server.request(json!({
             "jsonrpc": "2.0", "id": 0, "method": "initialize",
@@ -121,19 +125,29 @@ fn record_recall_why_roundtrip() {
     let (text, is_error) = server.call(3, "memory_recall", json!({"query": "petgraph hashmap"}));
     assert!(!is_error, "{text}");
     assert!(text.contains(&decision_id), "entry node in results: {text}");
-    assert!(text.contains(&constraint_id), "spread reaches the constraint: {text}");
+    assert!(
+        text.contains(&constraint_id),
+        "spread reaches the constraint: {text}"
+    );
     assert!(text.contains("via"), "why-trail present: {text}");
 
     // memory_why resolves both exact ids and plain-English phrases.
     let (text, is_error) = server.call(4, "memory_why", json!({"topic": decision_id}));
     assert!(!is_error, "{text}");
-    assert!(text.contains(&format!("motivated by: {constraint_id}")), "{text}");
+    assert!(
+        text.contains(&format!("motivated by: {constraint_id}")),
+        "{text}"
+    );
 
     let (text, is_error) = server.call(5, "memory_why", json!({"topic": "petgraph hashmap graph"}));
     assert!(!is_error, "{text}");
     assert!(text.contains(&decision_id), "{text}");
 
-    let (text, is_error) = server.call(6, "memory_record", json!({"type": "opinion", "content": "x"}));
+    let (text, is_error) = server.call(
+        6,
+        "memory_record",
+        json!({"type": "opinion", "content": "x"}),
+    );
     assert!(is_error, "unknown type must be a tool error: {text}");
 
     server.shutdown();
@@ -166,7 +180,10 @@ fn record_supersedes_marks_old_node() {
     let (text, is_error) = server.call(3, "memory_why", json!({"topic": new_id}));
     assert!(!is_error, "{text}");
     assert!(text.contains(&format!("supersedes: {old_id}")), "{text}");
-    assert!(text.contains("superseded"), "old node marked superseded: {text}");
+    assert!(
+        text.contains("superseded"),
+        "old node marked superseded: {text}"
+    );
 
     server.shutdown();
 }

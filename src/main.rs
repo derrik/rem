@@ -1,3 +1,4 @@
+mod consolidate;
 mod decay;
 mod event;
 mod graph;
@@ -31,6 +32,7 @@ usage:
   rem promote <id>
   rem ingest [--project P] [--session S]   # JSONL {\"type\",\"content\",\"relates_to\"?} on stdin
   rem compact
+  rem consolidate [--dry] [--window DAYS] [--llm CMD]   # LLM sleep replay
   rem serve                                # MCP server over stdio
 
 node types: decision | constraint | entity | preference | failure
@@ -67,6 +69,7 @@ fn run(args: &[String]) -> io::Result<i32> {
         "promote" => cmd_promote(rest),
         "ingest" => cmd_ingest(rest),
         "compact" => cmd_compact(),
+        "consolidate" => cmd_consolidate(rest),
         "serve" => {
             server::serve()?;
             Ok(0)
@@ -510,6 +513,21 @@ fn cmd_compact() -> io::Result<i32> {
         store.graph.edges.len()
     );
     Ok(0)
+}
+
+fn cmd_consolidate(args: &[String]) -> io::Result<i32> {
+    let p = parse_args(args, &["window", "llm"], &["dry"])?;
+    let window_days: i64 = match p.get("window").map(str::parse).transpose() {
+        Ok(days) => days.unwrap_or(30),
+        Err(_) => return Err(bad_input("--window wants a number of days".into())),
+    };
+    let opts = consolidate::Options {
+        window_days,
+        llm: p.get("llm").unwrap_or("claude -p").to_string(),
+        dry: p.bools.contains("dry"),
+    };
+    let mut store = open_store()?;
+    consolidate::consolidate(&mut store, &opts)
 }
 
 fn trunc(s: &str, max: usize) -> String {

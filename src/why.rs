@@ -48,9 +48,14 @@ fn build(
             EdgeType::Supersedes if edge.from == id => {
                 build(graph, &edge.to, depth + 1, "supersedes: ", visited, out)
             }
-            EdgeType::Supersedes if edge.to == id => {
-                build(graph, &edge.from, depth + 1, "superseded by: ", visited, out)
-            }
+            EdgeType::Supersedes if edge.to == id => build(
+                graph,
+                &edge.from,
+                depth + 1,
+                "superseded by: ",
+                visited,
+                out,
+            ),
             _ => {}
         }
     }

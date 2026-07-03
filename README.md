@@ -17,7 +17,7 @@ feature. See [DESIGN.md](DESIGN.md) for the full design.
 | 2 | SessionEnd extraction hook (`rem ingest` + `hooks/session-end.sh` + `prompts/extract.md`) | ✅ |
 | 3 | Decay-on-read + spreading-activation retrieval (`rem recall`) | ✅ |
 | 4 | MCP server (`memory_recall` / `memory_why` / `memory_record`), SessionStart injection | ✅ |
-| 5 | `rem consolidate` (LLM-driven sleep replay) | — |
+| 5 | `rem consolidate` (LLM-driven sleep replay) | ✅ |
 
 ## Install
 
@@ -50,7 +50,21 @@ less ~/.rem/events.jsonl
 
 # Compact the event log into a snapshot (safe with concurrent writers).
 rem compact
+
+# Sleep replay: an LLM reviews provisional and recent nodes, then rem
+# validates and applies its proposals — promote/discard provisionals,
+# merge repeated episodes into generalizations, flag contradictions —
+# and compacts. Preview with --dry; default consolidator is `claude -p`.
+rem consolidate --dry
+rem consolidate
 ```
+
+The consolidation LLM only *proposes*; every action is validated against the
+graph before it becomes events, so hallucinated ids or overreaching merges
+are rejected and reported, never applied. The prompt is
+`prompts/consolidate.md`. `--llm CMD` swaps the model (any shell command
+reading the prompt on stdin and writing action JSONL to stdout — a local
+model, or `cat file` to apply hand-written actions).
 
 Store lives in `~/.rem` (override with `REM_DIR`). The `index/` subdirectory
 is a disposable `sem` sidecar — delete it anytime; it regenerates from node

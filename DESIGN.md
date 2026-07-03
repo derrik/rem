@@ -106,7 +106,7 @@ Offline pass, manual for v1 (`rem consolidate`), cron later. LLM-driven (local m
 
 - CLAUDE.md = boot sector: universal invariants + a pointer describing rem and when to query it. Rule of thumb: nothing with a timestamp goes in CLAUDE.md.
 - rem = everything episodic, historical, cross-project, conditional.
-- Disable Claude Code auto-memory (one writer per layer).
+- Claude Code auto-memory stays enabled: it and rem are complementary layers, not competitors. Auto-memory is small and always loaded (per-project working notes the harness manages); rem is large and lazily queried (durable cross-project knowledge with causal structure). One writer per layer holds because the layers hold different things.
 - Precedence, stated in CLAUDE.md: project CLAUDE.md > graph > user defaults; on contradiction, say so rather than silently picking.
 
 ## Scope

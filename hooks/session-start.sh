@@ -8,6 +8,10 @@
 # usage, otherwise every-session injection would entrench the same few nodes.
 set -uo pipefail
 
+# Don't inject memories into (or log usage from) the claude -p extractor
+# that session-end.sh spawns — it sets this guard. See session-end.sh.
+[ -n "${REM_HOOK_ACTIVE:-}" ] && exit 0
+
 # Hooks may run from a minimal environment (e.g. app-launched sessions).
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 

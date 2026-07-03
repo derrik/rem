@@ -4,6 +4,14 @@
 # Best-effort by design — a failed extraction must never break session exit.
 set -uo pipefail
 
+# Recursion guard: the `claude -p` spawned below is itself a session, so it
+# fires SessionStart/SessionEnd hooks of its own — without this, ending a
+# session fork-bombs (each extractor spawns another extractor until the
+# hook timeout kills the tree). The env var propagates to the nested claude
+# and to the hooks it runs, which exit here immediately.
+[ -n "${REM_HOOK_ACTIVE:-}" ] && exit 0
+export REM_HOOK_ACTIVE=1
+
 # Hooks may run from a minimal environment (e.g. app-launched sessions).
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 
@@ -18,7 +26,10 @@ dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 prompt=$(cat "$dir/../prompts/extract.md")
 
 # Last ~200KB keeps the extraction call cheap and recent-context-focused.
+# haiku: extraction is the design's "cheap model" job — the user's default
+# model would take minutes on a big transcript. --strict-mcp-config: load
+# no MCP servers (including rem's own) inside the extractor.
 tail -c 200000 "$transcript" \
-  | claude -p "$prompt" --output-format text 2>/dev/null \
+  | claude -p "$prompt" --output-format text --model haiku --strict-mcp-config 2>/dev/null \
   | rem ingest --session "$session" --project "$project" \
   || exit 0

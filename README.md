@@ -22,8 +22,7 @@ feature. See [DESIGN.md](DESIGN.md) for the full design.
 ## Install
 
 ```sh
-cargo build --release
-cp target/release/rem ~/.cargo/bin/   # or anywhere on PATH
+cargo install --path .   # builds in release mode, installs to ~/.cargo/bin
 ```
 
 ## Quick tour

@@ -8,6 +8,9 @@
 # usage, otherwise every-session injection would entrench the same few nodes.
 set -uo pipefail
 
+# Hooks may run from a minimal environment (e.g. app-launched sessions).
+export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+
 input=$(cat)
 project=$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null)
 name=$(basename "${project:-$PWD}")

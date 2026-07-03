@@ -110,6 +110,20 @@ promoted (`rem promote`, or consolidation once it exists). The extraction
 prompt is `prompts/extract.md` — a versioned artifact; iterate on it like
 code, because extraction quality bounds the whole system.
 
+## Usage log
+
+Every memory operation (`add`/`record`, `recall`, `why`, `ingest`,
+`consolidate`) appends one tab-separated line to `~/.rem/usage.log`:
+
+```
+2026-07-03T18:02:11Z	recall	results=3 query=how do we test schema changes
+```
+
+It answers "is this actually getting used?" with `tail` and `grep`; delete
+the file anytime. `recall-dry` entries are automatic SessionStart injections;
+plain `recall` entries are deliberate lookups — the second kind is the one
+that means the memory is earning its keep.
+
 ### Division of labor vs. CLAUDE.md
 
 CLAUDE.md is the boot sector: universal invariants plus a pointer describing

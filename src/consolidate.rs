@@ -14,6 +14,7 @@ use crate::decay;
 use crate::event::Event;
 use crate::graph::Graph;
 use crate::ids::unique_id;
+use crate::metrics;
 use crate::store::{self, Store};
 use crate::types::{edge_id, new_edge, EdgeType, Node, NodeType, Provenance, Status};
 
@@ -93,6 +94,11 @@ pub fn consolidate(store: &mut Store, opts: &Options) -> io::Result<i32> {
             store.append(event)?;
         }
     }
+    metrics::log(
+        &store.dir,
+        "consolidate",
+        &format!("applied={applied} rejected={}", rejected.len()),
+    );
     println!("applied {} action(s), rejected {}", applied, rejected.len());
     compact_and_report(store, now)?;
     Ok(0)

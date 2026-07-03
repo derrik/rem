@@ -3,6 +3,7 @@ mod decay;
 mod event;
 mod graph;
 mod ids;
+mod metrics;
 mod recall;
 mod server;
 mod store;
@@ -240,6 +241,7 @@ fn cmd_add(args: &[String]) -> io::Result<i32> {
     for event in &events {
         store.append(event)?;
     }
+    metrics::log(&store.dir, "add", &id);
     println!("{id}");
     Ok(0)
 }
@@ -406,6 +408,7 @@ fn cmd_why(args: &[String]) -> io::Result<i32> {
         eprintln!("rem: no node '{id}'");
         return Ok(1);
     }
+    metrics::log(&store.dir, "why", id);
     print!("{}", why::why_tree(&store.graph, id));
     Ok(0)
 }
@@ -500,6 +503,7 @@ fn cmd_ingest(args: &[String]) -> io::Result<i32> {
         println!("{id}");
         count += 1;
     }
+    metrics::log(&store.dir, "ingest", &format!("count={count}"));
     eprintln!("rem: ingested {count} node(s)");
     Ok(0)
 }

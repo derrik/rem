@@ -7,6 +7,7 @@ use std::process::Command;
 use crate::decay;
 use crate::event::Event;
 use crate::graph::Graph;
+use crate::metrics;
 use crate::store::Store;
 use crate::types::{new_edge, EdgeId, EdgeType, NodeId};
 
@@ -35,8 +36,10 @@ pub fn recall(
     now: i64,
 ) -> io::Result<Vec<RecallResult>> {
     store.refresh()?;
+    let op = if dry { "recall-dry" } else { "recall" };
     let entries = entry_nodes(&store.graph, &store.dir, query);
     if entries.is_empty() {
+        metrics::log(&store.dir, op, &format!("results=0 query={query}"));
         return Ok(Vec::new());
     }
     let (activation, parents) = spread(&store.graph, &entries);
@@ -60,6 +63,11 @@ pub fn recall(
             trail: trail_for(&store.graph, &parents, id),
         })
         .collect();
+    metrics::log(
+        &store.dir,
+        op,
+        &format!("results={} query={query}", selected.len()),
+    );
     if !dry {
         for event in retrieval_events(&store.graph, &selected, now) {
             store.append(&event)?;

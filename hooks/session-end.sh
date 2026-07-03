@@ -4,6 +4,9 @@
 # Best-effort by design — a failed extraction must never break session exit.
 set -uo pipefail
 
+# Hooks may run from a minimal environment (e.g. app-launched sessions).
+export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+
 input=$(cat)
 transcript=$(jq -r '.transcript_path // empty' <<<"$input" 2>/dev/null)
 session=$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null)

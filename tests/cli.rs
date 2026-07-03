@@ -209,3 +209,31 @@ fn ingest_reads_extractor_jsonl_and_promote_activates() {
     let shown = ok(&rem(&dir, &["show", &id]));
     assert!(shown.contains("active"));
 }
+
+#[test]
+fn usage_log_records_operations() {
+    let dir = temp_store();
+    ok(&rem(
+        &dir,
+        &[
+            "add",
+            "decision",
+            "Track usage in a simple log",
+            "--id",
+            "usage-node",
+        ],
+    ));
+    ok(&rem(&dir, &["recall", "usage log", "--k", "3"]));
+    ok(&rem(&dir, &["why", "usage-node"]));
+
+    let log = std::fs::read_to_string(dir.join("usage.log")).unwrap();
+    assert!(log.contains("\tadd\tusage-node"), "{log}");
+    assert!(log.contains("\trecall\tresults="), "{log}");
+    assert!(log.contains("\twhy\tusage-node"), "{log}");
+    for line in log.lines() {
+        assert!(
+            line.starts_with("20") && line.contains("T") && line.contains("Z\t"),
+            "ISO-timestamped line: {line}"
+        );
+    }
+}

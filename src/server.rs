@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use crate::decay;
 use crate::event::Event;
 use crate::ids::unique_id;
+use crate::metrics;
 use crate::recall::{self, entry_nodes};
 use crate::store::{self, Store};
 use crate::types::{new_edge, EdgeType, Node, NodeType, Provenance, Status};
@@ -203,6 +204,7 @@ fn tool_why(store: &mut Store, args: &Value) -> Result<String, String> {
             .map(|(id, _)| id.clone())
             .ok_or_else(|| format!("no node matches '{topic}'"))?
     };
+    metrics::log(&store.dir, "why", &id);
     Ok(why::why_tree(&store.graph, &id))
 }
 
@@ -280,6 +282,7 @@ fn tool_record(store: &mut Store, args: &Value) -> Result<String, String> {
         }
     }
 
+    metrics::log(&store.dir, "record", &id);
     let mut out = format!("recorded {id}");
     for note in notes {
         out.push_str(&format!("\nnote: {note}"));

@@ -106,7 +106,7 @@ injection must not self-reinforce, so only recalls the agent chooses to make
 count as usage.
 
 Extracted nodes are born `provisional` and retrieve at damped weight until
-promoted (`rem promote`, or consolidation once it exists). The extraction
+promoted (`rem promote`, or `rem consolidate`). The extraction
 prompt is `prompts/extract.md` — a versioned artifact; iterate on it like
 code, because extraction quality bounds the whole system.
 
@@ -130,3 +130,7 @@ CLAUDE.md is the boot sector: universal invariants plus a pointer describing
 rem and when to query it. rem holds everything episodic, historical,
 cross-project, or conditional. Rule of thumb: nothing with a timestamp goes
 in CLAUDE.md.
+
+## License
+
+MIT

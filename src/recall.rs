@@ -382,6 +382,7 @@ mod tests {
             stability: 7.0,
             last_activated: 0,
             created_at: 0,
+            reviewed_at: None,
             provenance: Provenance::default(),
             status: Status::Active,
         }

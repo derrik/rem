@@ -16,7 +16,7 @@ use crate::graph::Graph;
 use crate::ids::unique_id;
 use crate::metrics;
 use crate::store::{self, Store};
-use crate::types::{edge_id, new_edge, EdgeType, Node, NodeType, Provenance, Status};
+use crate::types::{edge_id, new_edge, EdgeType, Node, NodeId, NodeType, Provenance, Status};
 
 const MAX_SECTION_NODES: usize = 100;
 const MAX_ACTIONS: usize = 100;
@@ -67,7 +67,7 @@ pub fn consolidate(store: &mut Store, opts: &Options) -> io::Result<i32> {
     };
 
     let instructions = include_str!("../prompts/consolidate.md");
-    let prompt = format!("{instructions}\n{material}");
+    let prompt = format!("{instructions}\n{}", material.text);
     let output = run_llm(&opts.llm, &prompt)?;
     let actions = parse_actions(&output);
     let (planned, rejected) = plan_actions(&store.graph, actions, now);
@@ -85,6 +85,7 @@ pub fn consolidate(store: &mut Store, opts: &Options) -> io::Result<i32> {
             planned.len(),
             rejected.len()
         );
+        report_unreviewed(material.unreviewed);
         return Ok(0);
     }
 
@@ -94,6 +95,14 @@ pub fn consolidate(store: &mut Store, opts: &Options) -> io::Result<i32> {
             store.append(event)?;
         }
     }
+    // Whatever the LLM saw but left provisional goes to the back of the
+    // queue. Without this, nodes it keeps passing over fill every run's
+    // quota and newer ones never get reviewed.
+    for id in material.reviewed {
+        if store.graph.nodes[&id].status == Status::Provisional {
+            store.append(&Event::NodeReviewed { ts: now, id })?;
+        }
+    }
     metrics::log(
         &store.dir,
         "consolidate",
@@ -101,6 +110,7 @@ pub fn consolidate(store: &mut Store, opts: &Options) -> io::Result<i32> {
     );
     println!("applied {} action(s), rejected {}", applied, rejected.len());
     compact_and_report(store, now)?;
+    report_unreviewed(material.unreviewed);
     Ok(0)
 }
 
@@ -114,11 +124,27 @@ fn compact_and_report(store: &mut Store, now: i64) -> io::Result<()> {
     Ok(())
 }
 
+/// Only never-reviewed nodes count: once everything has had a turn there is
+/// no reason to run again.
+fn report_unreviewed(unreviewed: usize) {
+    if unreviewed > 0 {
+        println!("{unreviewed} provisional node(s) still waiting for a first review; run again");
+    }
+}
+
+struct Material {
+    text: String,
+    /// Provisional nodes included in `text`.
+    reviewed: Vec<NodeId>,
+    /// Never-reviewed provisional nodes left out because the section was full.
+    unreviewed: usize,
+}
+
 /// Material for the LLM: provisional nodes (its main job), recent nodes
 /// (merge sources, contradiction candidates), established strong nodes
 /// (merge targets, contradiction anchors). None if there's nothing new —
 /// established nodes alone give the LLM nothing to act on.
-fn build_material(graph: &Graph, now: i64, window_days: i64) -> Option<String> {
+fn build_material(graph: &Graph, now: i64, window_days: i64) -> Option<Material> {
     let cutoff = now - window_days * 86_400;
     let mut provisional: Vec<&Node> = Vec::new();
     let mut recent: Vec<&Node> = Vec::new();
@@ -139,11 +165,21 @@ fn build_material(graph: &Graph, now: i64, window_days: i64) -> Option<String> {
     if provisional.is_empty() && recent.is_empty() {
         return None;
     }
+    // A queue: never-reviewed nodes first (None sorts before Some), then the
+    // least recently reviewed; oldest first within each.
     provisional.sort_by(|a, b| {
-        a.created_at
-            .cmp(&b.created_at)
+        a.reviewed_at
+            .cmp(&b.reviewed_at)
+            .then_with(|| a.created_at.cmp(&b.created_at))
             .then_with(|| a.id.cmp(&b.id))
     });
+    let unreviewed = provisional
+        .iter()
+        .skip(MAX_SECTION_NODES)
+        .filter(|n| n.reviewed_at.is_none())
+        .count();
+    provisional.truncate(MAX_SECTION_NODES);
+    let reviewed = provisional.iter().map(|n| n.id.clone()).collect();
     recent.sort_by(|a, b| {
         b.created_at
             .cmp(&a.created_at)
@@ -155,7 +191,7 @@ fn build_material(graph: &Graph, now: i64, window_days: i64) -> Option<String> {
     let sections: [(&str, Vec<&Node>); 3] = [
         (
             "## Provisional nodes (promote, merge, or discard)",
-            provisional.into_iter().take(MAX_SECTION_NODES).collect(),
+            provisional,
         ),
         (
             "## Recent nodes",
@@ -190,7 +226,11 @@ fn build_material(graph: &Graph, now: i64, window_days: i64) -> Option<String> {
             out.push('\n');
         }
     }
-    Some(out)
+    Some(Material {
+        text: out,
+        reviewed,
+        unreviewed,
+    })
 }
 
 /// Run the LLM command via `sh -c` with the full prompt on stdin. Default is
@@ -336,6 +376,7 @@ fn plan_one(graph: &Graph, action: Action, now: i64) -> Result<(String, Vec<Even
                 stability: MERGED_STABILITY_DAYS,
                 last_activated: now,
                 created_at: now,
+                reviewed_at: None,
                 provenance: Provenance {
                     session: None,
                     project,
@@ -403,6 +444,7 @@ mod tests {
             stability: 7.0,
             last_activated: 0,
             created_at: 0,
+            reviewed_at: None,
             provenance: Provenance::default(),
             status,
         }
@@ -532,7 +574,7 @@ not json at all
         // created_at 0 is far older than any window; no provisional/recent.
         assert!(build_material(&g, 100 * 86_400, 30).is_none());
         let g = graph_with(&[("prov", Status::Provisional)]);
-        let material = build_material(&g, 100 * 86_400, 30).unwrap();
+        let material = build_material(&g, 100 * 86_400, 30).unwrap().text;
         assert!(material.contains("Provisional nodes"));
         assert!(material.contains("prov"));
     }

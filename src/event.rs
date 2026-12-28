@@ -44,4 +44,10 @@ pub enum Event {
         ts: i64,
         id: NodeId,
     },
+    /// Consolidation showed a provisional node to the LLM, which left it
+    /// alone. Sends it to the back of the review queue; nothing else changes.
+    NodeReviewed {
+        ts: i64,
+        id: NodeId,
+    },
 }

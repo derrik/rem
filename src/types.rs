@@ -95,6 +95,10 @@ pub struct Node {
     pub stability: f64,
     pub last_activated: i64,
     pub created_at: i64,
+    /// When consolidation last showed this node to the LLM; None if never.
+    /// Orders the provisional backlog so every node gets its turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_at: Option<i64>,
     #[serde(default)]
     pub provenance: Provenance,
     pub status: Status,

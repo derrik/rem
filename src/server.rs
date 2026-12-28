@@ -237,6 +237,7 @@ fn tool_record(store: &mut Store, args: &Value) -> Result<String, String> {
         stability: decay::INITIAL_STABILITY_DAYS,
         last_activated: now,
         created_at: now,
+        reviewed_at: None,
         provenance: Provenance {
             session: None,
             project: str_arg(args, "project"),

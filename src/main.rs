@@ -197,6 +197,7 @@ fn cmd_add(args: &[String]) -> io::Result<i32> {
         stability: decay::INITIAL_STABILITY_DAYS,
         last_activated: now,
         created_at: now,
+        reviewed_at: None,
         provenance: Provenance {
             session: p.get("session").map(str::to_string),
             project: p.get("project").map(str::to_string),
@@ -483,6 +484,7 @@ fn cmd_ingest(args: &[String]) -> io::Result<i32> {
             stability: decay::INITIAL_STABILITY_DAYS,
             last_activated: now,
             created_at: now,
+            reviewed_at: None,
             provenance: Provenance {
                 session: p.get("session").map(str::to_string),
                 project: p.get("project").map(str::to_string),

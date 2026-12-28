@@ -1,5 +1,6 @@
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -181,4 +182,75 @@ fn consolidate_with_no_actions_still_compacts() {
     assert!(out.contains("compacted:"), "{out}");
     assert!(!dir.join("events.jsonl").exists());
     assert!(ok(&rem(&dir, &["show", "recent-node"])).contains("active"));
+}
+
+/// Ingest `n` provisional nodes with ids that sort in creation order.
+fn seed_backlog(dir: &PathBuf, n: usize) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rem"))
+        .arg("ingest")
+        .env("REM_DIR", dir)
+        .env("REM_NO_SEM", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for i in 0..n {
+        writeln!(stdin, r#"{{"type":"decision","content":"backlog{i:03}"}}"#).unwrap();
+    }
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+/// Run consolidate with an LLM that leaves everything alone; return the
+/// command's output and the prompt the LLM was shown.
+fn consolidate_leaving_all(dir: &PathBuf, extra: &[&str]) -> (String, String) {
+    let prompt = dir.join("prompt.txt");
+    let llm = format!("cat > '{}'; echo NONE", prompt.display());
+    let mut args = vec!["consolidate", "--llm", &llm];
+    args.extend(extra);
+    let out = ok(&rem(dir, &args));
+    (out, std::fs::read_to_string(&prompt).unwrap())
+}
+
+#[test]
+fn nodes_left_alone_do_not_block_newer_ones_from_review() {
+    let dir = temp_store();
+    seed_backlog(&dir, 101);
+
+    let (out, first) = consolidate_leaving_all(&dir, &[]);
+    assert!(first.contains("backlog000") && first.contains("backlog099"));
+    assert!(!first.contains("backlog100"), "over the per-run cap");
+    assert!(
+        out.contains("1 provisional node(s) still waiting for a first review"),
+        "{out}"
+    );
+
+    let (out, second) = consolidate_leaving_all(&dir, &[]);
+    assert!(
+        second.contains("backlog100"),
+        "a node that never had a turn goes ahead of ones already reviewed"
+    );
+    assert!(
+        !out.contains("run again"),
+        "everything has had a turn: {out}"
+    );
+}
+
+#[test]
+fn dry_and_failed_runs_do_not_count_as_review() {
+    let dir = temp_store();
+    seed_backlog(&dir, 101);
+
+    consolidate_leaving_all(&dir, &["--dry"]);
+    assert!(
+        !rem(&dir, &["consolidate", "--llm", "cat >/dev/null; false"])
+            .status
+            .success()
+    );
+
+    let (_, prompt) = consolidate_leaving_all(&dir, &[]);
+    assert!(prompt.contains("backlog000"));
+    assert!(!prompt.contains("backlog100"));
 }

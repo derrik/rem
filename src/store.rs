@@ -284,6 +284,7 @@ mod tests {
             stability: 7.0,
             last_activated: ts,
             created_at: ts,
+            reviewed_at: None,
             provenance: Provenance::default(),
             status: Status::Active,
         }

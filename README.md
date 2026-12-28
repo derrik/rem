@@ -63,7 +63,11 @@ graph before it becomes events, so hallucinated ids or overreaching merges
 are rejected and reported, never applied. The prompt is
 `prompts/consolidate.md`. `--llm CMD` swaps the model (any shell command
 reading the prompt on stdin and writing action JSONL to stdout — a local
-model, or `cat file` to apply hand-written actions).
+model, or `cat file` with `--force` to apply hand-written actions).
+
+Each run covers a bounded batch and says whether anything is still waiting
+for a first review. Once the LLM has seen everything, further runs skip it
+until something new arrives; `--force` runs it anyway.
 
 Store lives in `~/.rem` (override with `REM_DIR`). The `index/` subdirectory
 is a disposable `sem` sidecar — delete it anytime; it regenerates from node

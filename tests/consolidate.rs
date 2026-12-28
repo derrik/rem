@@ -223,7 +223,7 @@ fn nodes_left_alone_do_not_block_newer_ones_from_review() {
     assert!(first.contains("backlog000") && first.contains("backlog099"));
     assert!(!first.contains("backlog100"), "over the per-run cap");
     assert!(
-        out.contains("1 provisional node(s) still waiting for a first review"),
+        out.contains("1 node(s) still waiting for a first review"),
         "{out}"
     );
 
@@ -253,4 +253,57 @@ fn dry_and_failed_runs_do_not_count_as_review() {
     let (_, prompt) = consolidate_leaving_all(&dir, &[]);
     assert!(prompt.contains("backlog000"));
     assert!(!prompt.contains("backlog100"));
+}
+
+/// Run consolidate with an LLM that records being called and answers with
+/// `answer`; return the output and whether the LLM ran.
+fn consolidate_watching_llm(dir: &PathBuf, answer: &str, extra: &[&str]) -> (String, bool) {
+    let called = dir.join("llm-called");
+    let _ = std::fs::remove_file(&called);
+    let llm = format!(
+        "cat >/dev/null; touch '{}'; echo '{answer}'",
+        called.display()
+    );
+    let mut args = vec!["consolidate", "--llm", &llm];
+    args.extend(extra);
+    let out = ok(&rem(dir, &args));
+    (out, called.exists())
+}
+
+#[test]
+fn llm_is_skipped_until_something_new_arrives() {
+    let dir = temp_store();
+    seed_backlog(&dir, 2);
+    ok(&rem(
+        &dir,
+        &["add", "decision", "Explicit", "--id", "first"],
+    ));
+
+    let (out, called) = consolidate_watching_llm(&dir, "NONE", &[]);
+    assert!(called);
+    assert!(out.contains("all caught up"), "{out}");
+
+    let (out, called) = consolidate_watching_llm(&dir, "NONE", &[]);
+    assert!(!called, "everything was already reviewed: {out}");
+    assert!(out.contains("nothing new to review"), "{out}");
+
+    let (_, called) = consolidate_watching_llm(&dir, "NONE", &["--force"]);
+    assert!(called, "--force reviews again anyway");
+
+    // Explicit records are new too: they can merge with or contradict others.
+    ok(&rem(&dir, &["add", "decision", "Later", "--id", "second"]));
+    let (_, called) = consolidate_watching_llm(&dir, "NONE", &[]);
+    assert!(called);
+}
+
+#[test]
+fn consolidations_own_output_is_not_new_material() {
+    let dir = temp_store();
+    seed_backlog(&dir, 3);
+    let merge = r#"{"action":"merge","ids":["backlog000","backlog001"],"type":"decision","content":"Merged"}"#;
+    let (out, _) = consolidate_watching_llm(&dir, merge, &[]);
+    assert!(out.contains("applied 1 action(s)"), "{out}");
+
+    let (out, called) = consolidate_watching_llm(&dir, "NONE", &[]);
+    assert!(!called, "the merged node needs no review: {out}");
 }

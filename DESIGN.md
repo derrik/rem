@@ -83,8 +83,8 @@ Results are not pure top-k by activation: apply a light diversity penalty (MMR-s
 
 Offline pass, manual for v1 (`rem consolidate`), cron later. LLM-driven (local model or `claude -p`), and the only place semantic/LLM processing runs — off the critical path. Duties:
 
-1. Replay recent episodic events; merge repeated episodes into generalized semantic nodes (three rejected heavy-dep suggestions → one strong `Preference`), letting source episodes decay.
-2. Promote, merge, or discard `provisional` nodes from automated extraction (the hippocampus→neocortex transfer, made literal). Each run reviews a bounded batch, taken as a queue: never-reviewed nodes first, then the least recently reviewed. Nodes the LLM leaves alone are marked with a `node_reviewed` event, so they can't crowd newer ones out of every batch.
+1. Replay recent episodic events; merge repeated episodes into generalized semantic nodes (three rejected heavy-dep suggestions → one strong `Preference`), letting source episodes decay. A merged node keeps the dates of its newest source: merging restates old knowledge, it doesn't confirm it, so a generalization of stale nodes must not outrank a newer node that contradicts them.
+2. Promote, merge, or discard `provisional` nodes from automated extraction (the hippocampus→neocortex transfer, made literal). Each run reviews a bounded batch, taken as a queue: never-reviewed nodes first, then the least recently reviewed. Nodes the LLM leaves alone are marked with a `node_reviewed` event, so they can't crowd newer ones out of every batch. Recent active nodes are marked too, and when neither group holds anything the LLM hasn't seen, the run skips the LLM.
 3. Detect contradictions between new and strong existing nodes; add `contradicts` edges and surface them.
 4. Compact the log into a snapshot — rotate, fold, atomic rename, under the exclusive lock (see Concurrency model).
 

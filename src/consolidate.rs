@@ -32,6 +32,8 @@ pub struct Options {
     pub window_days: i64,
     pub llm: String,
     pub dry: bool,
+    /// Call the LLM even if it has already seen everything.
+    pub force: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,6 +67,13 @@ pub fn consolidate(store: &mut Store, opts: &Options) -> io::Result<i32> {
         }
         return Ok(0);
     };
+    if material.new == 0 && !opts.force {
+        println!("nothing new to review since the last run (--force to run anyway)");
+        if !opts.dry {
+            compact_and_report(store, now)?;
+        }
+        return Ok(0);
+    }
 
     let instructions = include_str!("../prompts/consolidate.md");
     let prompt = format!("{instructions}\n{}", material.text);
@@ -85,7 +94,7 @@ pub fn consolidate(store: &mut Store, opts: &Options) -> io::Result<i32> {
             planned.len(),
             rejected.len()
         );
-        report_unreviewed(material.unreviewed);
+        report_waiting(material.waiting);
         return Ok(0);
     }
 
@@ -97,9 +106,16 @@ pub fn consolidate(store: &mut Store, opts: &Options) -> io::Result<i32> {
     }
     // Whatever the LLM saw but left provisional goes to the back of the
     // queue. Without this, nodes it keeps passing over fill every run's
-    // quota and newer ones never get reviewed.
-    for id in material.reviewed {
-        if store.graph.nodes[&id].status == Status::Provisional {
+    // quota and newer ones never get reviewed. Active nodes only need the
+    // first mark, which says they are no longer new.
+    for id in material.shown {
+        let node = &store.graph.nodes[&id];
+        let mark = match node.status {
+            Status::Provisional => true,
+            Status::Active => node.reviewed_at.is_none(),
+            Status::Superseded => false,
+        };
+        if mark {
             store.append(&Event::NodeReviewed { ts: now, id })?;
         }
     }
@@ -110,7 +126,10 @@ pub fn consolidate(store: &mut Store, opts: &Options) -> io::Result<i32> {
     );
     println!("applied {} action(s), rejected {}", applied, rejected.len());
     compact_and_report(store, now)?;
-    report_unreviewed(material.unreviewed);
+    report_waiting(material.waiting);
+    if material.waiting == 0 {
+        println!("all caught up: nothing is waiting for review");
+    }
     Ok(0)
 }
 
@@ -124,20 +143,20 @@ fn compact_and_report(store: &mut Store, now: i64) -> io::Result<()> {
     Ok(())
 }
 
-/// Only never-reviewed nodes count: once everything has had a turn there is
-/// no reason to run again.
-fn report_unreviewed(unreviewed: usize) {
-    if unreviewed > 0 {
-        println!("{unreviewed} provisional node(s) still waiting for a first review; run again");
+fn report_waiting(waiting: usize) {
+    if waiting > 0 {
+        println!("{waiting} node(s) still waiting for a first review; run again");
     }
 }
 
 struct Material {
     text: String,
-    /// Provisional nodes included in `text`.
-    reviewed: Vec<NodeId>,
-    /// Never-reviewed provisional nodes left out because the section was full.
-    unreviewed: usize,
+    /// Provisional and recent nodes included in `text`.
+    shown: Vec<NodeId>,
+    /// Provisional and recent nodes the LLM has never seen.
+    new: usize,
+    /// The part of `new` left out of `text` because a section was full.
+    waiting: usize,
 }
 
 /// Material for the LLM: provisional nodes (its main job), recent nodes
@@ -173,18 +192,24 @@ fn build_material(graph: &Graph, now: i64, window_days: i64) -> Option<Material>
             .then_with(|| a.created_at.cmp(&b.created_at))
             .then_with(|| a.id.cmp(&b.id))
     });
-    let unreviewed = provisional
-        .iter()
-        .skip(MAX_SECTION_NODES)
-        .filter(|n| n.reviewed_at.is_none())
-        .count();
-    provisional.truncate(MAX_SECTION_NODES);
-    let reviewed = provisional.iter().map(|n| n.id.clone()).collect();
+    // Never-reviewed first here too, then newest first.
     recent.sort_by(|a, b| {
-        b.created_at
-            .cmp(&a.created_at)
+        a.reviewed_at
+            .is_some()
+            .cmp(&b.reviewed_at.is_some())
+            .then_with(|| b.created_at.cmp(&a.created_at))
             .then_with(|| a.id.cmp(&b.id))
     });
+    let unseen = |nodes: &[&Node]| nodes.iter().filter(|n| n.reviewed_at.is_none()).count();
+    let new = unseen(&provisional) + unseen(&recent);
+    provisional.truncate(MAX_SECTION_NODES);
+    recent.truncate(MAX_SECTION_NODES);
+    let waiting = new - unseen(&provisional) - unseen(&recent);
+    let shown = provisional
+        .iter()
+        .chain(&recent)
+        .map(|n| n.id.clone())
+        .collect();
     strong.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.id.cmp(&b.0.id)));
 
     let mut out = String::from("\n# Material\n");
@@ -193,10 +218,7 @@ fn build_material(graph: &Graph, now: i64, window_days: i64) -> Option<Material>
             "## Provisional nodes (promote, merge, or discard)",
             provisional,
         ),
-        (
-            "## Recent nodes",
-            recent.into_iter().take(MAX_SECTION_NODES).collect(),
-        ),
+        ("## Recent nodes", recent),
         (
             "## Established nodes (contradiction anchors, merge targets)",
             strong
@@ -228,8 +250,9 @@ fn build_material(graph: &Graph, now: i64, window_days: i64) -> Option<Material>
     }
     Some(Material {
         text: out,
-        reviewed,
-        unreviewed,
+        shown,
+        new,
+        waiting,
     })
 }
 
@@ -354,6 +377,10 @@ fn plan_one(graph: &Graph, action: Action, now: i64) -> Result<(String, Vec<Even
                 return Err("merge: empty content".to_string());
             }
             let mut projects = Vec::new();
+            // Merging restates old knowledge; it doesn't confirm it. Dating
+            // the result today would let a generalization of stale nodes
+            // outrank a newer node that contradicts them.
+            let (mut created_at, mut last_activated) = (i64::MIN, i64::MIN);
             for id in &ids {
                 let node = graph
                     .nodes
@@ -363,6 +390,8 @@ fn plan_one(graph: &Graph, action: Action, now: i64) -> Result<(String, Vec<Even
                     return Err(format!("merge: '{id}' is already superseded"));
                 }
                 projects.push(node.provenance.project.clone());
+                created_at = created_at.max(node.created_at);
+                last_activated = last_activated.max(node.last_activated);
             }
             let project = projects[0]
                 .clone()
@@ -374,9 +403,10 @@ fn plan_one(graph: &Graph, action: Action, now: i64) -> Result<(String, Vec<Even
                 content,
                 strength: MERGED_STRENGTH,
                 stability: MERGED_STABILITY_DAYS,
-                last_activated: now,
-                created_at: now,
-                reviewed_at: None,
+                last_activated,
+                created_at,
+                // The LLM just wrote it, so it isn't new material.
+                reviewed_at: Some(now),
                 provenance: Provenance {
                     session: None,
                     project,
@@ -495,6 +525,28 @@ mod tests {
             .find(|n| n.status == Status::Active)
             .unwrap();
         assert_eq!(merged.strength, MERGED_STRENGTH);
+    }
+
+    #[test]
+    fn merge_keeps_the_dates_of_its_newest_source() {
+        let mut g = Graph::default();
+        for (id, created_at, last_activated) in [("a", 100, 500), ("b", 300, 200)] {
+            g.insert_node(Node {
+                created_at,
+                last_activated,
+                ..node(id, Status::Active)
+            });
+        }
+        let merge = Action::Merge {
+            ids: vec!["a".into(), "b".into()],
+            kind: "preference".into(),
+            content: "merged".into(),
+        };
+        let (_, events) = plan_one(&g, merge, 10_000).unwrap();
+        let Event::NodeCreated { node: merged, .. } = &events[0] else {
+            panic!("merge starts by creating its node");
+        };
+        assert_eq!((merged.created_at, merged.last_activated), (300, 500));
     }
 
     #[test]

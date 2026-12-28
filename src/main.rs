@@ -33,7 +33,7 @@ usage:
   rem promote <id>
   rem ingest [--project P] [--session S]   # JSONL {\"type\",\"content\",\"relates_to\"?} on stdin
   rem compact
-  rem consolidate [--dry] [--window DAYS] [--llm CMD]   # LLM sleep replay
+  rem consolidate [--dry] [--force] [--window DAYS] [--llm CMD]   # LLM sleep replay
   rem serve                                # MCP server over stdio
 
 node types: decision | constraint | entity | preference | failure
@@ -522,7 +522,7 @@ fn cmd_compact() -> io::Result<i32> {
 }
 
 fn cmd_consolidate(args: &[String]) -> io::Result<i32> {
-    let p = parse_args(args, &["window", "llm"], &["dry"])?;
+    let p = parse_args(args, &["window", "llm"], &["dry", "force"])?;
     let window_days: i64 = match p.get("window").map(str::parse).transpose() {
         Ok(days) => days.unwrap_or(30),
         Err(_) => return Err(bad_input("--window wants a number of days".into())),
@@ -531,6 +531,7 @@ fn cmd_consolidate(args: &[String]) -> io::Result<i32> {
         window_days,
         llm: p.get("llm").unwrap_or("claude -p").to_string(),
         dry: p.bools.contains("dry"),
+        force: p.bools.contains("force"),
     };
     let mut store = open_store()?;
     consolidate::consolidate(&mut store, &opts)

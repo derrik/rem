@@ -11,6 +11,7 @@ use crate::graph::Graph;
 use crate::types::{Edge, Node};
 
 const LOG_NAME: &str = "events.jsonl";
+const SNAPSHOT_NAME: &str = "snapshot.json";
 
 pub fn now() -> i64 {
     SystemTime::now()
@@ -35,7 +36,11 @@ pub struct Store {
     pub dir: PathBuf,
     pub graph: Graph,
     log_offset: u64,
-    log_ino: Option<u64>,
+    /// The files `graph` was read from; None if there was none. They stay open
+    /// because a deleted file's inode number can go to the next new file, but
+    /// not while someone still has the old one open.
+    snapshot: Option<File>,
+    log: Option<File>,
 }
 
 impl Store {
@@ -51,19 +56,18 @@ impl Store {
         fs::create_dir_all(&dir)?;
         let mut graph = Graph::default();
         let mut folded = Vec::new();
-        match fs::read_to_string(dir.join("snapshot.json")) {
-            Ok(data) => {
-                let snap: Snapshot = serde_json::from_str(&data).map_err(invalid)?;
-                folded = snap.folded;
-                for node in snap.nodes {
-                    graph.insert_node(node);
-                }
-                for edge in snap.edges {
-                    graph.insert_edge(edge);
-                }
+        let snapshot = open_existing(&dir.join(SNAPSHOT_NAME))?;
+        if let Some(mut file) = snapshot.as_ref() {
+            let mut data = String::new();
+            file.read_to_string(&mut data)?;
+            let snap: Snapshot = serde_json::from_str(&data).map_err(invalid)?;
+            folded = snap.folded;
+            for node in snap.nodes {
+                graph.insert_node(node);
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+            for edge in snap.edges {
+                graph.insert_edge(edge);
+            }
         }
         // Crash recovery: replay rotated logs a compactor never folded in;
         // clean up ones it did.
@@ -72,20 +76,21 @@ impl Store {
             if folded.iter().any(|f| f == &name) {
                 let _ = fs::remove_file(&path);
             } else {
-                replay_file(&mut graph, &path, 0)?;
+                replay_file(&mut graph, &File::open(&path)?, &path, 0)?;
             }
         }
-        let log = dir.join(LOG_NAME);
-        let (log_offset, log_ino) = match fs::metadata(&log) {
-            Ok(meta) => (replay_file(&mut graph, &log, 0)?, Some(meta.ino())),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (0, None),
-            Err(e) => return Err(e),
+        let log_path = dir.join(LOG_NAME);
+        let log = open_existing(&log_path)?;
+        let log_offset = match &log {
+            Some(file) => replay_file(&mut graph, file, &log_path, 0)?,
+            None => 0,
         };
         Ok(Self {
             dir,
             graph,
             log_offset,
-            log_ino,
+            snapshot,
+            log,
         })
     }
 
@@ -128,27 +133,20 @@ impl Store {
         self.refresh()
     }
 
-    /// Catch up with events other processes appended, detecting compaction
-    /// (new inode, or the file shrank past our offset) and reloading.
+    /// Catch up with events other processes appended. If the snapshot or the
+    /// log is not the file we read, someone compacted: reload.
     pub fn refresh(&mut self) -> io::Result<()> {
-        let log = self.log_path();
-        let meta = match fs::metadata(&log) {
-            Ok(m) => m,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return if self.log_ino.is_some() {
-                    self.reload()
-                } else {
-                    Ok(())
-                };
-            }
-            Err(e) => return Err(e),
-        };
-        if self.log_ino.is_some_and(|ino| ino != meta.ino()) || meta.len() < self.log_offset {
+        let path = self.log_path();
+        let log = open_existing(&path)?;
+        let snapshot = open_existing(&self.dir.join(SNAPSHOT_NAME))?;
+        if !same_file(&self.snapshot, &snapshot)? || !same_file(&self.log, &log)? {
             return self.reload();
         }
-        self.log_ino = Some(meta.ino());
-        if meta.len() > self.log_offset {
-            self.log_offset += replay_file(&mut self.graph, &log, self.log_offset)?;
+        if let Some(file) = &log {
+            if file.metadata()?.len() < self.log_offset {
+                return self.reload();
+            }
+            self.log_offset += replay_file(&mut self.graph, file, &path, self.log_offset)?;
         }
         Ok(())
     }
@@ -164,9 +162,11 @@ impl Store {
     pub fn compact(&mut self, now: i64) -> io::Result<()> {
         let lock = self.lock_file()?;
         lock.lock()?;
-        self.refresh()?;
-        // Leftover rotated logs (from a crashed compaction) were replayed at
-        // open, so the in-memory graph covers them; fold and remove them too.
+        // What this graph lacks is lost once the snapshot is replaced and the
+        // rotated logs are gone, so read everything again under the lock. That
+        // covers leftover rotated logs (from a crashed compaction) too; fold
+        // and remove them as well.
+        self.reload()?;
         let mut folded: Vec<String> = rotated_logs(&self.dir)?
             .iter()
             .map(|p| file_name(p))
@@ -192,18 +192,38 @@ impl Store {
             &tmp,
             serde_json::to_string_pretty(&snapshot).map_err(invalid)?,
         )?;
-        fs::rename(&tmp, self.dir.join("snapshot.json"))?;
+        fs::rename(&tmp, self.dir.join(SNAPSHOT_NAME))?;
         for name in &folded {
             let _ = fs::remove_file(self.dir.join(name));
         }
         self.log_offset = 0;
-        self.log_ino = None;
+        self.log = None;
+        self.snapshot = open_existing(&self.dir.join(SNAPSHOT_NAME))?;
         Ok(())
     }
 }
 
 fn invalid(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, e)
+}
+
+fn open_existing(path: &Path) -> io::Result<Option<File>> {
+    match File::open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn same_file(a: &Option<File>, b: &Option<File>) -> io::Result<bool> {
+    Ok(match (a, b) {
+        (Some(a), Some(b)) => {
+            let (a, b) = (a.metadata()?, b.metadata()?);
+            (a.dev(), a.ino()) == (b.dev(), b.ino())
+        }
+        (None, None) => true,
+        _ => false,
+    })
 }
 
 fn file_name(path: &Path) -> String {
@@ -228,11 +248,8 @@ fn rotated_logs(dir: &Path) -> io::Result<Vec<PathBuf>> {
 /// line without '\n' is a concurrent append still in flight — left for the
 /// next refresh. Malformed lines warn and skip: one corrupt line must not
 /// brick the whole memory.
-fn replay_file(graph: &mut Graph, path: &Path, offset: u64) -> io::Result<u64> {
-    let mut file = File::open(path)?;
-    if offset > 0 {
-        file.seek(SeekFrom::Start(offset))?;
-    }
+fn replay_file(graph: &mut Graph, mut file: &File, path: &Path, offset: u64) -> io::Result<u64> {
+    file.seek(SeekFrom::Start(offset))?;
     let mut data = Vec::new();
     file.read_to_end(&mut data)?;
     let mut consumed = 0usize;
@@ -382,6 +399,68 @@ mod tests {
             3,
             "reader reloads across compaction"
         );
+    }
+
+    fn add(s: &mut Store, id: &str) {
+        s.append(&Event::NodeCreated {
+            ts: 1,
+            node: node(id, 1),
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn reader_from_before_the_first_log_detects_compaction() {
+        let dir = temp_dir();
+        let mut reader = Store::open(dir.clone()).unwrap();
+        let mut writer = Store::open(dir).unwrap();
+        add(&mut writer, "a");
+        writer.compact(50).unwrap();
+        reader.refresh().unwrap();
+        assert_eq!(reader.graph.nodes.len(), 1, "only the snapshot has it");
+        add(&mut writer, "b");
+        reader.refresh().unwrap();
+        assert_eq!(reader.graph.nodes.len(), 2);
+    }
+
+    #[test]
+    fn reader_detects_every_compaction() {
+        let dir = temp_dir();
+        let mut reader = Store::open(dir.clone()).unwrap();
+        let mut writer = Store::open(dir).unwrap();
+        for i in 1..=20 {
+            add(&mut writer, &format!("n{i}"));
+            if i % 3 != 0 {
+                writer.compact(i).unwrap();
+            }
+            if i % 2 == 0 {
+                reader.refresh().unwrap();
+                assert_eq!(reader.graph.nodes.len(), i as usize);
+            }
+        }
+    }
+
+    #[test]
+    fn compaction_by_a_stale_store_loses_nothing() {
+        let dir = temp_dir();
+        let mut stale = Store::open(dir.clone()).unwrap();
+        let mut writer = Store::open(dir.clone()).unwrap();
+        add(&mut writer, "a");
+        writer.compact(50).unwrap();
+        add(&mut writer, "b");
+        stale.compact(60).unwrap();
+        assert_eq!(Store::open(dir).unwrap().graph.nodes.len(), 2);
+    }
+
+    #[test]
+    fn compaction_folds_logs_that_a_crashed_one_left() {
+        let dir = temp_dir();
+        let mut stale = Store::open(dir.clone()).unwrap();
+        add(&mut Store::open(dir.clone()).unwrap(), "a");
+        // A compactor that rotated the log and died before it wrote the snapshot.
+        fs::rename(dir.join(LOG_NAME), dir.join("events.1.1.rotated.jsonl")).unwrap();
+        stale.compact(60).unwrap();
+        assert_eq!(Store::open(dir).unwrap().graph.nodes.len(), 1);
     }
 
     #[test]
